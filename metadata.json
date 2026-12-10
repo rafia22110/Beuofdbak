@@ -1,6 +1,6 @@
 {
-  "name": "OculoFlow - Pupil-Feedback Neuro Platform",
-  "description": "פלטפורמת אימון נוירופידבק מבוססת תנודות אישון (Pupillometry), משחקי Closed-Loop, ודוחות השוואה שולשיים (3-Way Comparison) בתקן OKF",
+  "name": "OculoFlow - Focus & Relax",
+  "description": "אפליקציית משחקי מיקוד ורגיעה שמגיבים לתנועות העיניים. גרסת בטא לשעשוע והתנסות, אינה מכשיר רפואי.",
   "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -13,6 +13,8 @@ export interface PupilTelemetry {
   isBlinking: boolean;
   gazeX: number;
   gazeY: number;
+  gazePosition?: { x: number; y: number };
+  cognitiveLoad?: number;
 }
 
 export interface CalibrationProfile {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { PupilTelemetry, ActiveTab, GameMode, ThreeWaySession, CalibrationProfile } from './types';
 import { PupillometryEngine } from './utils/pupilTracker';
 import { Header } from './components/Header';
@@ -72,6 +72,16 @@ export default function App() {
       engine.stopCamera();
     };
   }, []);
+
+  const gameTelemetry = useMemo<PupilTelemetry>(() => {
+    const span = Math.max(0.2, calibration.stressTargetMm - calibration.restingAvgMm);
+    const load = Math.max(0, Math.min(1, (telemetry.diameterMm - calibration.restingAvgMm) / span));
+    return {
+      ...telemetry,
+      gazePosition: { x: telemetry.gazeX, y: telemetry.gazeY },
+      cognitiveLoad: load,
+    };
+  }, [telemetry, calibration]);
 
   const handleToggleCamera = async () => {
     if (!engineRef.current) return;
@@ -153,14 +163,14 @@ export default function App() {
               </div>
             </div>
 
-            {gameMode === 'runner' && <NeonRunnerGame telemetry={telemetry} onGoToReport={() => setActiveTab('report')} />}
-            {gameMode === 'garden' && <ZenGardenGame telemetry={telemetry} onGoToReport={() => setActiveTab('report')} />}
-            {gameMode === 'harmonic' && <HarmonicSphereGame telemetry={telemetry} onGoToReport={() => setActiveTab('report')} />}
+            {gameMode === 'runner' && <NeonRunnerGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('report')} />}
+            {gameMode === 'garden' && <ZenGardenGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('report')} />}
+            {gameMode === 'harmonic' && <HarmonicSphereGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('report')} />}
           </div>
         )}
 
         {activeTab === 'protocol' && (
-          <ThreeWayProtocol telemetry={telemetry} onSessionComplete={handleSessionComplete} onCancel={() => setActiveTab('training')} />
+          <ThreeWayProtocol telemetry={gameTelemetry} onSessionComplete={handleSessionComplete} onCancel={() => setActiveTab('training')} />
         )}
 
         {activeTab === 'report' && <ClinicalReport session={currentSession} onRunNewProtocol={() => setActiveTab('protocol')} />}

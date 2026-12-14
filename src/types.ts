@@ -1,4 +1,4 @@
-export type TrackingStatus = 'NO_CAMERA' | 'DENIED' | 'LOADING' | 'NO_FACE' | 'TOO_FAR' | 'TOO_DARK' | 'ERROR' | 'OK';
+export type TrackingStatus = 'NO_CAMERA' | 'DENIED' | 'LOADING' | 'NO_FACE' | 'TOO_FAR' | 'TOO_DARK' | 'NO_FRAMES' | 'ERROR' | 'OK';
 
 export interface PupilTelemetry {
   timestamp: number;
@@ -21,6 +21,9 @@ export interface PupilTelemetry {
   gazeY: number;
   gazePosition?: { x: number; y: number };
   cognitiveLoad?: number;
+  debugEar?: number;
+  debugFrames?: number;
+  debugAgeMs?: number;
 }
 
 export interface CalibrationProfile {

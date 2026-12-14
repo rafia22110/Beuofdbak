@@ -16,6 +16,9 @@ interface GazeSample {
   y: number;
 }
 
+let activeStream: MediaStream | null = null;
+export const getActiveStream = () => activeStream;
+
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const irisRatioX = (iris: Pt, a: Pt, b: Pt) => {
   const lo = Math.min(a.x, b.x);
@@ -48,6 +51,10 @@ export class PupillometryEngine {
   private saccades: number[] = [];
   private blinks: number[] = [];
   private lastSaccadeAt = 0;
+  private lastGazeAt = 0;
+  private lastDetectAt = 0;
+  private frames = 0;
+  private ear = 0;
   private trackStart = 0;
   private focus = 0;
 
@@ -111,6 +118,10 @@ export class PupillometryEngine {
     this.saccades = [];
     this.blinks = [];
     this.focus = 0;
+    this.lastGazeAt = 0;
+    this.lastDetectAt = 0;
+    this.frames = 0;
+    this.ear = 0;
   }
 
   public async startCamera(): Promise<boolean> {
@@ -121,6 +132,7 @@ export class PupillometryEngine {
       this.stream = await navigator.mediaDevices.getUserMedia({
         video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
       });
+      activeStream = this.stream;
     } catch (err) {
       console.warn('Camera permission denied or unavailable', err);
       this.status = 'DENIED';
@@ -155,6 +167,7 @@ export class PupillometryEngine {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
     }
+    activeStream = null;
   }
 
   public stopCamera() {
@@ -203,6 +216,8 @@ export class PupillometryEngine {
     const v = this.video;
     if (!this.cameraActive || !v || !this.landmarker || v.readyState < 2 || v.currentTime === this.lastVideoTime) return;
     this.lastVideoTime = v.currentTime;
+    this.lastDetectAt = now;
+    this.frames++;
     this.brightness = this.measureBrightness();
 
     let res: any;
@@ -236,7 +251,8 @@ export class PupillometryEngine {
 
     const earR = Math.abs(lm[159].y - lm[145].y) / Math.max(1e-6, Math.abs(lm[133].x - lm[33].x));
     const earL = Math.abs(lm[386].y - lm[374].y) / Math.max(1e-6, Math.abs(lm[263].x - lm[362].x));
-    const blinking = (earR + earL) / 2 < 0.12;
+    this.ear = (earR + earL) / 2;
+    const blinking = this.ear < 0.12;
     if (blinking && !this.isBlinking) this.blinks.push(now);
     this.isBlinking = blinking;
     this.blinks = this.blinks.filter((t) => t > now - 60000);
@@ -273,10 +289,14 @@ export class PupillometryEngine {
     this.hist.push({ t: now, x: this.gazeX, y: this.gazeY });
     this.hist = this.hist.filter((s) => s.t > now - 1000);
     this.saccades = this.saccades.filter((t) => t > now - 60000);
+    this.lastGazeAt = now;
   }
 
   private buildTelemetry(now: number): PupilTelemetry {
-    const hasSignal = this.status === 'OK' && this.hist.length >= 5;
+    const stale = this.cameraActive && this.lastDetectAt > 0 && now - this.lastDetectAt > 1500;
+    const status: TrackingStatus = stale ? 'NO_FRAMES' : this.status;
+    const fresh = this.lastGazeAt > 0 && now - this.lastGazeAt < 1500;
+    const hasSignal = status === 'OK' && this.hist.length >= 5 && fresh;
 
     let stability = 0;
     if (hasSignal) {
@@ -309,7 +329,7 @@ export class PupillometryEngine {
 
     return {
       timestamp: Date.now(),
-      status: this.status,
+      status,
       hasSignal,
       diameterMm: 0,
       tonicDiameter: 0,
@@ -326,6 +346,9 @@ export class PupillometryEngine {
       isBlinking: this.isBlinking,
       gazeX: hasSignal ? Number(this.gazeX.toFixed(3)) : 0.5,
       gazeY: hasSignal ? Number(this.gazeY.toFixed(3)) : 0.5,
+      debugEar: Number(this.ear.toFixed(3)),
+      debugFrames: this.frames,
+      debugAgeMs: this.lastDetectAt > 0 ? Math.round(now - this.lastDetectAt) : -1,
     };
   }
 

@@ -1,27 +1,46 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { PupilTelemetry, ActiveTab, GameMode, ThreeWaySession, CalibrationProfile } from './types';
+import { PupilTelemetry, ActiveTab, GameMode } from './types';
 import { PupillometryEngine } from './utils/pupilTracker';
 import { Header } from './components/Header';
 import { CameraTrackerPanel } from './components/CameraTrackerPanel';
 import { NeonRunnerGame } from './components/games/NeonRunnerGame';
 import { ZenGardenGame } from './components/games/ZenGardenGame';
 import { HarmonicSphereGame } from './components/games/HarmonicSphereGame';
-import { ThreeWayProtocol } from './components/ThreeWayProtocol';
-import { ClinicalReport } from './components/ClinicalReport';
 import { ResearchKnowledgeHub } from './components/ResearchKnowledgeHub';
-import { CalibrationModal } from './components/CalibrationModal';
 import { AppStoreDistributionModal } from './components/AppStoreDistributionModal';
 import { InstallPromptBanner } from './components/InstallPromptBanner';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { Zap, Sparkles, Brain, Compass } from 'lucide-react';
 
+const EMPTY_TELEMETRY: PupilTelemetry = {
+  timestamp: 0,
+  status: 'NO_CAMERA',
+  hasSignal: false,
+  diameterMm: 0,
+  tonicDiameter: 0,
+  phasicResponse: 0,
+  fixationStability: 0,
+  saccadeCount: 0,
+  saccadesPerMin: 0,
+  blinksPerMin: 0,
+  focusScore: 0,
+  flowState: false,
+  pupilWaveFrequencyHz: 0,
+  luminanceNorm: 0,
+  brightness: 0,
+  isBlinking: false,
+  gazeX: 0.5,
+  gazeY: 0.5,
+};
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('training');
   const [gameMode, setGameMode] = useState<GameMode>('runner');
   const [isCameraActive, setIsCameraActive] = useState(false);
-  const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
   const [isStoreModalOpen, setIsStoreModalOpen] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [telemetry, setTelemetry] = useState<PupilTelemetry>(EMPTY_TELEMETRY);
+  const engineRef = useRef<PupillometryEngine | null>(null);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -31,36 +50,6 @@ export default function App() {
     window.addEventListener('beforeinstallprompt', handler);
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
-
-  const [telemetry, setTelemetry] = useState<PupilTelemetry>({
-    timestamp: Date.now(),
-    diameterMm: 3.42,
-    tonicDiameter: 3.42,
-    phasicResponse: 0.0,
-    fixationStability: 0.85,
-    saccadeCount: 0,
-    saccadesPerMin: 14,
-    focusScore: 78,
-    flowState: true,
-    pupilWaveFrequencyHz: 0.22,
-    luminanceNorm: 0.5,
-    isBlinking: false,
-    gazeX: 0.5,
-    gazeY: 0.5,
-  });
-
-  const [calibration, setCalibration] = useState<CalibrationProfile>({
-    isCalibrated: false,
-    restingMinMm: 2.8,
-    restingMaxMm: 4.8,
-    restingAvgMm: 3.4,
-    stressTargetMm: 4.5,
-    lightingLuxEstimate: 320,
-    timestamp: Date.now(),
-  });
-
-  const [currentSession, setCurrentSession] = useState<ThreeWaySession | null>(null);
-  const engineRef = useRef<PupillometryEngine | null>(null);
 
   useEffect(() => {
     const engine = new PupillometryEngine();
@@ -73,15 +62,14 @@ export default function App() {
     };
   }, []);
 
-  const gameTelemetry = useMemo<PupilTelemetry>(() => {
-    const span = Math.max(0.2, calibration.stressTargetMm - calibration.restingAvgMm);
-    const load = Math.max(0, Math.min(1, (telemetry.diameterMm - calibration.restingAvgMm) / span));
-    return {
+  const gameTelemetry = useMemo<PupilTelemetry>(
+    () => ({
       ...telemetry,
       gazePosition: { x: telemetry.gazeX, y: telemetry.gazeY },
-      cognitiveLoad: load,
-    };
-  }, [telemetry, calibration]);
+      cognitiveLoad: telemetry.hasSignal ? 1 - telemetry.fixationStability : 0,
+    }),
+    [telemetry],
+  );
 
   const handleToggleCamera = async () => {
     if (!engineRef.current) return;
@@ -94,20 +82,6 @@ export default function App() {
     }
   };
 
-  const handleManualFocusShift = (val: number) => {
-    if (engineRef.current) engineRef.current.setUserIntentFocus(val);
-  };
-
-  const handleSaveCalibration = (profile: CalibrationProfile) => {
-    setCalibration(profile);
-    if (engineRef.current) engineRef.current.setCalibration(profile);
-  };
-
-  const handleSessionComplete = (session: ThreeWaySession) => {
-    setCurrentSession(session);
-    setActiveTab('report');
-  };
-
   const modeBtn = (mode: GameMode, label: string, icon: React.ReactNode) => (
     <button
       onClick={() => setGameMode(mode)}
@@ -118,6 +92,19 @@ export default function App() {
       {icon}
       <span>{label}</span>
     </button>
+  );
+
+  const labOnlyNotice = (
+    <div className="w-full bg-white rounded-2xl border border-stone-900/10 p-8 text-center flex flex-col items-center gap-4">
+      <h3 className="font-serif text-lg italic text-stone-900">מדידת אישון זמינה בדף הניסוי בלבד</h3>
+      <p className="text-sm text-stone-600 max-w-md">
+        אפליקציה זו עוקבת אחר תנועת מבט ומצמוץ. מדידת האישון נמצאת בשלב ניסוי ולכן לא משולבת בה.
+      </p>
+      <div className="flex items-center gap-3">
+        <a href="/" className="px-4 py-2 rounded-full bg-stone-900 text-[#FBFBF9] text-xs uppercase tracking-wider">לדף הניסוי</a>
+        <button onClick={() => setActiveTab('training')} className="px-4 py-2 rounded-full border border-stone-900/20 text-xs uppercase tracking-wider text-stone-800">חזרה למשחקים</button>
+      </div>
+    </div>
   );
 
   return (
@@ -133,20 +120,13 @@ export default function App() {
       />
 
       <div className="w-full bg-amber-50 border-b border-amber-900/10 px-4 py-2 text-center text-[11px] text-amber-900 print:hidden">
-        גרסת בטא למטרות שעשוע והתנסות. המדידות ניסיוניות, והאפליקציה אינה מכשיר רפואי ואינה מיועדת לאבחון או לטיפול.
+        גרסת בטא לשעשוע והתנסות. האפליקציה אינה מכשיר רפואי ואינה מיועדת לאבחון או לטיפול.
       </div>
 
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-8 flex flex-col gap-8 pb-28 sm:pb-8">
         {activeTab === 'training' && (
           <div className="flex flex-col gap-8">
-            <CameraTrackerPanel
-              telemetry={telemetry}
-              isCameraActive={isCameraActive}
-              onToggleCamera={handleToggleCamera}
-              calibration={calibration}
-              onOpenCalibration={() => setIsCalibrationOpen(true)}
-              onManualFocusShift={handleManualFocusShift}
-            />
+            <CameraTrackerPanel telemetry={telemetry} isCameraActive={isCameraActive} onToggleCamera={handleToggleCamera} />
 
             <div className="w-full bg-white rounded-2xl border border-stone-900/10 p-6 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-sm">
               <div>
@@ -154,7 +134,7 @@ export default function App() {
                   <Compass className="w-4 h-4 text-stone-700 stroke-[1.5]" />
                   <span>בחר משחק</span>
                 </h3>
-                <p className="text-xs text-stone-500 mt-0.5">משחקי מיקוד ורגיעה שמגיבים לתנועות העיניים שלך.</p>
+                <p className="text-xs text-stone-500 mt-0.5">משחקים שמגיבים לתנועת המבט שלך כשהמצלמה פעילה.</p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
                 {modeBtn('runner', 'Focus Runner 3D', <Zap className="w-3.5 h-3.5 stroke-[1.5]" />)}
@@ -163,17 +143,13 @@ export default function App() {
               </div>
             </div>
 
-            {gameMode === 'runner' && <NeonRunnerGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('report')} />}
-            {gameMode === 'garden' && <ZenGardenGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('report')} />}
-            {gameMode === 'harmonic' && <HarmonicSphereGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('report')} />}
+            {gameMode === 'runner' && <NeonRunnerGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('training')} />}
+            {gameMode === 'garden' && <ZenGardenGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('training')} />}
+            {gameMode === 'harmonic' && <HarmonicSphereGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('training')} />}
           </div>
         )}
 
-        {activeTab === 'protocol' && (
-          <ThreeWayProtocol telemetry={gameTelemetry} onSessionComplete={handleSessionComplete} onCancel={() => setActiveTab('training')} />
-        )}
-
-        {activeTab === 'report' && <ClinicalReport session={currentSession} onRunNewProtocol={() => setActiveTab('protocol')} />}
+        {(activeTab === 'protocol' || activeTab === 'report' || activeTab === 'calibration') && labOnlyNotice}
 
         {activeTab === 'research' && <ResearchKnowledgeHub />}
       </main>
@@ -183,13 +159,6 @@ export default function App() {
         onTabChange={setActiveTab}
         onOpenStoreModal={() => setIsStoreModalOpen(true)}
         isInstallAvailable={!!deferredPrompt}
-      />
-
-      <CalibrationModal
-        isOpen={isCalibrationOpen}
-        onClose={() => setIsCalibrationOpen(false)}
-        telemetry={telemetry}
-        onSaveCalibration={handleSaveCalibration}
       />
 
       <AppStoreDistributionModal

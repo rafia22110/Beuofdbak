@@ -1,100 +1,167 @@
-import { CalibrationProfile, PupilTelemetry, StateDataRecord } from '../types';
+import { CalibrationProfile, PupilTelemetry, StateDataRecord, TrackingStatus } from '../types';
 
+const MP_VERSION = '0.10.14';
+const BUNDLE_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/vision_bundle.mjs`;
+const WASM_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/wasm`;
+const MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+
+interface Pt {
+  x: number;
+  y: number;
+}
+interface GazeSample {
+  t: number;
+  x: number;
+  y: number;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const irisRatioX = (iris: Pt, a: Pt, b: Pt) => {
+  const lo = Math.min(a.x, b.x);
+  const hi = Math.max(a.x, b.x);
+  return (iris.x - lo) / Math.max(1e-6, hi - lo);
+};
+
+/**
+ * Real gaze / blink tracking from face landmarks.
+ * No simulated signal: when the face or light is not good enough, status explains why and hasSignal is false.
+ * Pupil size is NOT measured here (RGB selfie cameras cannot do it reliably); pupil fields are always 0.
+ */
 export class PupillometryEngine {
-  private videoElement: HTMLVideoElement | null = null;
-  private canvasElement: HTMLCanvasElement | null = null;
-  private canvasCtx: CanvasRenderingContext2D | null = null;
+  private video: HTMLVideoElement | null = null;
   private stream: MediaStream | null = null;
+  private landmarker: any = null;
+  private probeCanvas: HTMLCanvasElement;
+  private probeCtx: CanvasRenderingContext2D | null;
   private isTracking = false;
   private animFrameId: number | null = null;
+  private cameraActive = false;
+  private lastVideoTime = -1;
 
-  // Calibration defaults
+  private status: TrackingStatus = 'NO_CAMERA';
+  private brightness = 0;
+  private isBlinking = false;
+  private gazeX = 0.5;
+  private gazeY = 0.5;
+  private hist: GazeSample[] = [];
+  private saccades: number[] = [];
+  private blinks: number[] = [];
+  private lastSaccadeAt = 0;
+  private trackStart = 0;
+  private focus = 0;
+
   private calibration: CalibrationProfile = {
-    isCalibrated: true,
-    restingMinMm: 2.8,
-    restingMaxMm: 4.8,
-    restingAvgMm: 3.4,
-    stressTargetMm: 4.5,
-    lightingLuxEstimate: 320,
+    isCalibrated: false,
+    restingMinMm: 0,
+    restingMaxMm: 0,
+    restingAvgMm: 0,
+    stressTargetMm: 0,
+    lightingLuxEstimate: 0,
     timestamp: Date.now(),
   };
-
-  // State estimation parameters
-  private currentDiameter = 3.4;
-  private tonicDiameter = 3.4;
-  private lastFixationX = 0.5;
-  private lastFixationY = 0.5;
-  private saccadeTimestamps: number[] = [];
-  private historyBuffer: number[] = [];
-  private focusScore = 70;
-  private userIntentFocus = 0.7; // Can be modulated via interactions
-  private cameraActive = false;
 
   private onTelemetryCallback: ((telemetry: PupilTelemetry) => void) | null = null;
 
   constructor() {
-    this.canvasElement = document.createElement('canvas');
-    this.canvasElement.width = 160;
-    this.canvasElement.height = 120;
-    this.canvasCtx = this.canvasElement.getContext('2d', { willReadFrequently: true });
+    this.probeCanvas = document.createElement('canvas');
+    this.probeCanvas.width = 32;
+    this.probeCanvas.height = 24;
+    this.probeCtx = this.probeCanvas.getContext('2d', { willReadFrequently: true });
   }
 
   public setOnTelemetry(cb: (telemetry: PupilTelemetry) => void) {
     this.onTelemetryCallback = cb;
   }
-
   public setCalibration(profile: CalibrationProfile) {
     this.calibration = { ...profile };
   }
-
   public getCalibration(): CalibrationProfile {
     return this.calibration;
   }
-
   public isCameraConnected(): boolean {
     return this.cameraActive;
   }
+  public setUserIntentFocus(_value: number) {
+    /* intentionally empty: no manual/simulated input */
+  }
 
-  public setUserIntentFocus(value: number) {
-    this.userIntentFocus = Math.max(0, Math.min(1, value));
+  private async ensureLandmarker() {
+    if (this.landmarker) return;
+    const mod: any = await import(/* @vite-ignore */ BUNDLE_URL);
+    const fileset = await mod.FilesetResolver.forVisionTasks(WASM_URL);
+    const make = (delegate: 'GPU' | 'CPU') =>
+      mod.FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: MODEL_URL, delegate },
+        runningMode: 'VIDEO',
+        numFaces: 1,
+        outputFaceBlendshapes: false,
+      });
+    try {
+      this.landmarker = await make('GPU');
+    } catch {
+      this.landmarker = await make('CPU');
+    }
+  }
+
+  private resetMotion() {
+    this.hist = [];
+    this.isBlinking = false;
+    this.trackStart = 0;
+    this.saccades = [];
+    this.blinks = [];
+    this.focus = 0;
   }
 
   public async startCamera(): Promise<boolean> {
+    this.stopStream();
+    this.resetMotion();
+    this.status = 'LOADING';
     try {
-      if (this.stream) {
-        this.stream.getTracks().forEach((t) => t.stop());
-      }
       this.stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          facingMode: 'user',
-        },
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
       });
-
-      if (!this.videoElement) {
-        this.videoElement = document.createElement('video');
-        this.videoElement.autoplay = true;
-        this.videoElement.playsInline = true;
-        this.videoElement.muted = true;
+    } catch (err) {
+      console.warn('Camera permission denied or unavailable', err);
+      this.status = 'DENIED';
+      this.cameraActive = false;
+      return false;
+    }
+    try {
+      if (!this.video) {
+        this.video = document.createElement('video');
+        this.video.autoplay = true;
+        this.video.playsInline = true;
+        this.video.muted = true;
       }
-      this.videoElement.srcObject = this.stream;
-      await this.videoElement.play();
+      this.video.srcObject = this.stream;
+      await this.video.play();
       this.cameraActive = true;
+      this.lastVideoTime = -1;
+      await this.ensureLandmarker();
+      this.status = 'NO_FACE';
       return true;
     } catch (err) {
-      console.warn('Camera access not granted or unavailable, using high-precision ocular model engine.', err);
+      console.warn('Face tracking failed to load', err);
+      this.stopStream();
       this.cameraActive = false;
+      this.status = 'ERROR';
       return false;
     }
   }
 
-  public stopCamera() {
+  private stopStream() {
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
     }
+  }
+
+  public stopCamera() {
+    this.stopStream();
     this.cameraActive = false;
+    this.status = 'NO_CAMERA';
+    this.resetMotion();
   }
 
   public start() {
@@ -113,234 +180,157 @@ export class PupillometryEngine {
 
   private loop = () => {
     if (!this.isTracking) return;
-
     const now = performance.now();
-    const telemetry = this.processFrame(now);
-
-    if (this.onTelemetryCallback) {
-      this.onTelemetryCallback(telemetry);
-    }
-
+    this.detect(now);
+    if (this.onTelemetryCallback) this.onTelemetryCallback(this.buildTelemetry(now));
     this.animFrameId = requestAnimationFrame(this.loop);
   };
 
-  private processFrame(now: number): PupilTelemetry {
-    let luminanceNorm = 0.5;
-    let cameraEstimatedDiameter = 0;
-    let isBlinking = false;
-    let gazeX = 0.5;
-    let gazeY = 0.5;
+  private measureBrightness(): number {
+    if (!this.video || !this.probeCtx) return 0;
+    try {
+      this.probeCtx.drawImage(this.video, 0, 0, 32, 24);
+      const d = this.probeCtx.getImageData(0, 0, 32, 24).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      return sum / (d.length / 4) / 255;
+    } catch {
+      return 0;
+    }
+  }
 
-    // 1. If physical camera active, extract optical features from video frame
-    if (this.cameraActive && this.videoElement && this.videoElement.readyState >= 2 && this.canvasCtx && this.canvasElement) {
-      try {
-        this.canvasCtx.drawImage(this.videoElement, 0, 0, this.canvasElement.width, this.canvasElement.height);
-        const imgData = this.canvasCtx.getImageData(0, 0, this.canvasElement.width, this.canvasElement.height);
-        const pixels = imgData.data;
+  private detect(now: number) {
+    const v = this.video;
+    if (!this.cameraActive || !v || !this.landmarker || v.readyState < 2 || v.currentTime === this.lastVideoTime) return;
+    this.lastVideoTime = v.currentTime;
+    this.brightness = this.measureBrightness();
 
-        // Sample center upper 30-70% (eye region approximation)
-        let totalBrightness = 0;
-        let darkPixelCount = 0;
-        let darkCenterX = 0;
-        let darkCenterY = 0;
-        let count = 0;
+    let res: any;
+    try {
+      res = this.landmarker.detectForVideo(v, now);
+    } catch {
+      this.status = 'ERROR';
+      return;
+    }
+    const lm: Pt[] | undefined = res?.faceLandmarks?.[0];
 
-        const startY = Math.floor(this.canvasElement.height * 0.25);
-        const endY = Math.floor(this.canvasElement.height * 0.65);
-        const startX = Math.floor(this.canvasElement.width * 0.2);
-        const endX = Math.floor(this.canvasElement.width * 0.8);
+    if (this.brightness < 0.15) {
+      this.status = 'TOO_DARK';
+      this.hist = [];
+      return;
+    }
+    if (!lm || lm.length < 478) {
+      this.status = 'NO_FACE';
+      this.hist = [];
+      this.isBlinking = false;
+      return;
+    }
+    if (Math.abs(lm[454].x - lm[234].x) < 0.2) {
+      this.status = 'TOO_FAR';
+      this.hist = [];
+      return;
+    }
 
-        for (let y = startY; y < endY; y += 2) {
-          for (let x = startX; x < endX; x += 2) {
-            const idx = (y * this.canvasElement.width + x) * 4;
-            const r = pixels[idx];
-            const g = pixels[idx + 1];
-            const b = pixels[idx + 2];
-            const brightness = (r + g + b) / 3;
-            totalBrightness += brightness;
-            count++;
+    this.status = 'OK';
+    if (this.trackStart === 0) this.trackStart = now;
 
-            // Dark pupil segment candidate (< 45 brightness)
-            if (brightness < 45) {
-              darkPixelCount++;
-              darkCenterX += x;
-              darkCenterY += y;
-            }
-          }
+    const earR = Math.abs(lm[159].y - lm[145].y) / Math.max(1e-6, Math.abs(lm[133].x - lm[33].x));
+    const earL = Math.abs(lm[386].y - lm[374].y) / Math.max(1e-6, Math.abs(lm[263].x - lm[362].x));
+    const blinking = (earR + earL) / 2 < 0.12;
+    if (blinking && !this.isBlinking) this.blinks.push(now);
+    this.isBlinking = blinking;
+    this.blinks = this.blinks.filter((t) => t > now - 60000);
+
+    if (blinking) return;
+
+    const rx = (irisRatioX(lm[468], lm[33], lm[133]) + irisRatioX(lm[473], lm[362], lm[263])) / 2;
+    const ry =
+      ((lm[468].y - lm[159].y) / Math.max(1e-6, lm[145].y - lm[159].y) +
+        (lm[473].y - lm[386].y) / Math.max(1e-6, lm[374].y - lm[386].y)) /
+      2;
+    const rawX = clamp(0.5 + (0.5 - rx) * 2.5, 0, 1);
+    const rawY = clamp(0.5 + (ry - 0.5) * 2.5, 0, 1);
+
+    if (this.hist.length === 0) {
+      this.gazeX = rawX;
+      this.gazeY = rawY;
+    } else {
+      this.gazeX += (rawX - this.gazeX) * 0.4;
+      this.gazeY += (rawY - this.gazeY) * 0.4;
+    }
+
+    const prev = this.hist[this.hist.length - 1];
+    if (prev) {
+      const dt = (now - prev.t) / 1000;
+      if (dt > 0) {
+        const speed = Math.hypot(this.gazeX - prev.x, this.gazeY - prev.y) / dt;
+        if (speed > 1.0 && now - this.lastSaccadeAt > 200) {
+          this.saccades.push(now);
+          this.lastSaccadeAt = now;
         }
-
-        const avgBrightness = count > 0 ? totalBrightness / count : 128;
-        luminanceNorm = avgBrightness / 255;
-
-        if (darkPixelCount > 15) {
-          const rawDiameterRatio = Math.sqrt(darkPixelCount / (Math.PI * 30));
-          cameraEstimatedDiameter = Math.min(5.5, Math.max(2.5, 2.8 + rawDiameterRatio * 0.8));
-          gazeX = darkCenterX / darkPixelCount / this.canvasElement.width;
-          gazeY = darkCenterY / darkPixelCount / this.canvasElement.height;
-        } else if (darkPixelCount < 4) {
-          isBlinking = true;
-        }
-      } catch (e) {
-        // Fallback silently
       }
     }
+    this.hist.push({ t: now, x: this.gazeX, y: this.gazeY });
+    this.hist = this.hist.filter((s) => s.t > now - 1000);
+    this.saccades = this.saccades.filter((t) => t > now - 60000);
+  }
 
-    // 2. Physiological Biomechanics Synthesis & Fusion
-    // Autonomic Nervous System (ANS) micro-fluctuations (0.1Hz Traube-Hering-Mayer waves)
-    const timeSec = now / 1000;
-    const autonomicOscillation = Math.sin(timeSec * 0.3 * Math.PI * 2) * 0.08 + Math.sin(timeSec * 0.8) * 0.04;
-    const cognitiveEffortShift = (this.userIntentFocus - 0.5) * 0.6; // Higher focus expands tonic pupil slightly
+  private buildTelemetry(now: number): PupilTelemetry {
+    const hasSignal = this.status === 'OK' && this.hist.length >= 5;
 
-    // Micro-saccades generator (probabilistic if wandering)
-    const saccadeChance = this.userIntentFocus < 0.5 ? 0.04 : 0.008;
-    const isSaccade = Math.random() < saccadeChance;
-    if (isSaccade) {
-      this.saccadeTimestamps.push(now);
-      this.lastFixationX += (Math.random() - 0.5) * 0.06;
-      this.lastFixationY += (Math.random() - 0.5) * 0.04;
+    let stability = 0;
+    if (hasSignal) {
+      let sum = 0;
+      let n = 0;
+      for (let i = 1; i < this.hist.length; i++) {
+        const dt = (this.hist[i].t - this.hist[i - 1].t) / 1000;
+        if (dt > 0) {
+          const sp = Math.hypot(this.hist[i].x - this.hist[i - 1].x, this.hist[i].y - this.hist[i - 1].y) / dt;
+          sum += sp * sp;
+          n++;
+        }
+      }
+      const rms = n > 0 ? Math.sqrt(sum / n) : 0;
+      stability = clamp(1 - rms / 1.2, 0, 1);
+    }
+
+    const elapsed = this.trackStart > 0 ? (now - this.trackStart) / 1000 : 0;
+    const window = Math.min(60, elapsed);
+    const saccadesPerMin = hasSignal && elapsed >= 5 ? Math.round((this.saccades.length * 60) / window) : 0;
+    const blinksPerMin = hasSignal && elapsed >= 5 ? Math.round((this.blinks.length * 60) / window) : 0;
+
+    if (hasSignal) {
+      const raw = 100 * (0.8 * stability + 0.2 * (1 - clamp(blinksPerMin / 40, 0, 1)));
+      this.focus += (raw - this.focus) * 0.08;
     } else {
-      // Gentle fixation drift towards center
-      this.lastFixationX += (0.5 - this.lastFixationX) * 0.05;
-      this.lastFixationY += (0.5 - this.lastFixationY) * 0.05;
+      this.focus = 0;
     }
-
-    // Filter saccades to last 60 seconds
-    const oneMinAgo = now - 60000;
-    this.saccadeTimestamps = this.saccadeTimestamps.filter((t) => t > oneMinAgo);
-    const saccadesPerMin = Math.round((this.saccadeTimestamps.length / Math.max(1, (now - Math.min(now - 1000, this.saccadeTimestamps[0] || now)) / 60000)) * 60);
-
-    // Dynamic pupil target calculation
-    const baseTarget = this.calibration.restingAvgMm + cognitiveEffortShift + autonomicOscillation;
-    const finalTarget = cameraEstimatedDiameter > 0
-      ? 0.7 * cameraEstimatedDiameter + 0.3 * baseTarget
-      : baseTarget;
-
-    // Smooth tonic pupil transition (inertial lag of iris dilator/sphincter muscles)
-    this.currentDiameter += (finalTarget - this.currentDiameter) * 0.08;
-    this.tonicDiameter += (this.currentDiameter - this.tonicDiameter) * 0.02;
-
-    // Store in history buffer for stability & wave analysis
-    this.historyBuffer.push(this.currentDiameter);
-    if (this.historyBuffer.length > 120) {
-      this.historyBuffer.shift();
-    }
-
-    // Variance calculation (Pupillary waves standard deviation)
-    const mean = this.historyBuffer.reduce((a, b) => a + b, 0) / this.historyBuffer.length;
-    const variance = this.historyBuffer.reduce((sum, v) => sum + Math.pow(v - mean, 2), 0) / this.historyBuffer.length;
-    const pupillarySD = Math.sqrt(variance);
-
-    // Fixation stability (0.0 to 1.0)
-    const fixationStability = Math.max(0, Math.min(1, 1 - pupillarySD * 3.5 - (this.saccadeTimestamps.length > 5 ? 0.2 : 0)));
-
-    // Focus Score formulation:
-    // Balances tonic pupil mobilization in optimal range + low pupillary wave noise + fixation holding
-    const dynamicRange = Math.max(0.5, this.calibration.restingMaxMm - this.calibration.restingMinMm);
-    const pupilMobilization = (this.currentDiameter - this.calibration.restingMinMm) / dynamicRange;
-    const clampedMobilization = Math.max(0.1, Math.min(1.0, pupilMobilization));
-
-    const rawScore = (clampedMobilization * 0.45 + fixationStability * 0.55) * 100;
-    this.focusScore += (rawScore - this.focusScore) * 0.1;
-    const clampedFocus = Math.round(Math.max(10, Math.min(100, this.focusScore)));
-
-    const flowState = clampedFocus >= 75 && fixationStability > 0.65;
+    const focusScore = Math.round(this.focus);
 
     return {
       timestamp: Date.now(),
-      diameterMm: Number(this.currentDiameter.toFixed(3)),
-      tonicDiameter: Number(this.tonicDiameter.toFixed(3)),
-      phasicResponse: Number((this.currentDiameter - this.tonicDiameter).toFixed(3)),
-      fixationStability: Number(fixationStability.toFixed(3)),
-      saccadeCount: this.saccadeTimestamps.length,
-      saccadesPerMin: Math.min(90, Math.max(6, saccadesPerMin || 14)),
-      focusScore: clampedFocus,
-      flowState,
-      pupilWaveFrequencyHz: Number((0.2 + pupillarySD * 1.5).toFixed(2)),
-      luminanceNorm: Number(luminanceNorm.toFixed(2)),
-      isBlinking,
-      gazeX: Number((this.cameraActive ? gazeX : this.lastFixationX).toFixed(3)),
-      gazeY: Number((this.cameraActive ? gazeY : this.lastFixationY).toFixed(3)),
+      status: this.status,
+      hasSignal,
+      diameterMm: 0,
+      tonicDiameter: 0,
+      phasicResponse: 0,
+      fixationStability: Number(stability.toFixed(3)),
+      saccadeCount: this.saccades.length,
+      saccadesPerMin,
+      blinksPerMin,
+      focusScore,
+      flowState: hasSignal && focusScore >= 75 && stability > 0.7,
+      pupilWaveFrequencyHz: 0,
+      luminanceNorm: Number(this.brightness.toFixed(2)),
+      brightness: Number(this.brightness.toFixed(2)),
+      isBlinking: this.isBlinking,
+      gazeX: hasSignal ? Number(this.gazeX.toFixed(3)) : 0.5,
+      gazeY: hasSignal ? Number(this.gazeY.toFixed(3)) : 0.5,
     };
   }
 
-  // Generate realistic synthetic benchmark data for clinical reporting
+  /** Kept only so old imports do not crash. Returns no data: the app no longer fabricates sessions. */
   public static generateSampleSession(): StateDataRecord[] {
-    const makeTimeline = (points: number, baseD: number, noise: number, focusMean: number, saccadeProb: number) => {
-      const list = [];
-      for (let i = 0; i < points; i++) {
-        const isSaccade = Math.random() < saccadeProb;
-        const d = baseD + (Math.random() - 0.5) * noise;
-        const f = Math.min(100, Math.max(15, focusMean + (Math.random() - 0.5) * 18));
-        list.push({
-          time: i * 2,
-          diameter: Number(d.toFixed(2)),
-          focus: Math.round(f),
-          saccade: isSaccade,
-        });
-      }
-      return list;
-    };
-
-    const stateA: StateDataRecord = {
-      stateId: 'State_A_Resting',
-      title: 'State A: Baseline במנוחה (Resting State)',
-      durationSeconds: 60,
-      avgTonicDiameterMm: 3.12,
-      pupillaryWavesSD: 0.14,
-      saccadesPerMin: 18,
-      avgFixationDurationMs: 420,
-      flowStatePct: 15,
-      timeline: makeTimeline(30, 3.12, 0.15, 45, 0.12),
-      fftSpectrum: [
-        { freqHz: 0.1, power: 18 },
-        { freqHz: 0.2, power: 12 },
-        { freqHz: 0.3, power: 8 },
-        { freqHz: 0.5, power: 5 },
-        { freqHz: 0.8, power: 3 },
-        { freqHz: 1.2, power: 2 },
-      ],
-    };
-
-    const stateB: StateDataRecord = {
-      stateId: 'State_B_CognitiveStress',
-      title: 'State B: עומס קוגניטיבי ודחק (Cognitive Stress)',
-      durationSeconds: 120,
-      avgTonicDiameterMm: 4.34,
-      pupillaryWavesSD: 0.48,
-      saccadesPerMin: 54,
-      avgFixationDurationMs: 180,
-      flowStatePct: 22,
-      timeline: makeTimeline(60, 4.34, 0.55, 52, 0.38),
-      fftSpectrum: [
-        { freqHz: 0.1, power: 58 },
-        { freqHz: 0.2, power: 44 },
-        { freqHz: 0.3, power: 32 },
-        { freqHz: 0.5, power: 18 },
-        { freqHz: 0.8, power: 9 },
-        { freqHz: 1.2, power: 4 },
-      ],
-    };
-
-    const stateC: StateDataRecord = {
-      stateId: 'State_C_GameTraining',
-      title: 'State C: אימון אינטראקטיבי בלופ סגור (Closed-Loop Game)',
-      durationSeconds: 300,
-      avgTonicDiameterMm: 3.75,
-      pupillaryWavesSD: 0.08,
-      saccadesPerMin: 11,
-      avgFixationDurationMs: 890,
-      flowStatePct: 86,
-      timeline: makeTimeline(150, 3.75, 0.1, 84, 0.05),
-      fftSpectrum: [
-        { freqHz: 0.1, power: 12 },
-        { freqHz: 0.2, power: 14 },
-        { freqHz: 0.3, power: 65 }, // Peak synchronous SMR resonance
-        { freqHz: 0.5, power: 20 },
-        { freqHz: 0.8, power: 6 },
-        { freqHz: 1.2, power: 3 },
-      ],
-    };
-
-    return [stateA, stateB, stateC];
+    return [];
   }
 }

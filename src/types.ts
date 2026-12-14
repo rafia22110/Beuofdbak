@@ -1,15 +1,21 @@
+export type TrackingStatus = 'NO_CAMERA' | 'DENIED' | 'LOADING' | 'NO_FACE' | 'TOO_FAR' | 'TOO_DARK' | 'ERROR' | 'OK';
+
 export interface PupilTelemetry {
   timestamp: number;
+  status: TrackingStatus;
+  hasSignal: boolean;
   diameterMm: number;
   tonicDiameter: number;
   phasicResponse: number;
   fixationStability: number;
   saccadeCount: number;
   saccadesPerMin: number;
+  blinksPerMin: number;
   focusScore: number;
   flowState: boolean;
   pupilWaveFrequencyHz: number;
   luminanceNorm: number;
+  brightness: number;
   isBlinking: boolean;
   gazeX: number;
   gazeY: number;

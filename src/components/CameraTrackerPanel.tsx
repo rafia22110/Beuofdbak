@@ -20,14 +20,15 @@ const STATUS_TEXT: Record<TrackingStatus, string> = {
   TOO_FAR: 'הפנים רחוקות מדי. התקרב למצלמה.',
   TOO_DARK: 'התאורה חלשה מדי. הוסף אור מלפנים.',
   NO_FRAMES: 'המצלמה לא מעבירה תמונה חדשה. כבה והפעל את המצלמה, או בדוק שאפליקציה אחרת לא משתמשת בה.',
-  ERROR: 'שגיאה בטעינת המעקב. בדוק חיבור לאינטרנט ונסה שוב.',
+  ERROR: 'שגיאה בטעינת המעקב.',
   OK: 'המצלמה קולטת. המעקב פעיל.',
 };
 
-const NO_GAZE_TEXT = 'זוהתה פנים, אבל אין קריאת מבט (עיניים עצומות או מצמוץ ממושך). פתח את העיניים והסתכל למצלמה.';
+const NO_GAZE_TEXT = 'זוהו פנים, אבל אין קריאת מבט (עיניים עצומות או מצמוץ ממושך). פתח את העיניים והסתכל למצלמה.';
 
 export const CameraTrackerPanel: React.FC<Props> = ({ telemetry, isCameraActive, onToggleCamera }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const ok = telemetry.hasSignal;
 
@@ -38,6 +39,30 @@ export const CameraTrackerPanel: React.FC<Props> = ({ telemetry, isCameraActive,
     if (el.srcObject !== stream) el.srcObject = stream;
     if (stream) el.play().catch(() => undefined);
   }, [isCameraActive, telemetry.status]);
+
+  useEffect(() => {
+    const c = overlayRef.current;
+    if (!c) return;
+    const vw = telemetry.videoW || 4;
+    const vh = telemetry.videoH || 3;
+    c.width = 320;
+    c.height = Math.round((320 * vh) / vw);
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.strokeStyle = telemetry.pupilValid ? '#34D399' : '#FBBF24';
+    ctx.lineWidth = 2;
+    (telemetry.iris || []).forEach((m) => {
+      ctx.beginPath();
+      ctx.arc(m.x * c.width, m.y * c.height, Math.max(3, m.r * c.width), 0, Math.PI * 2);
+      ctx.stroke();
+      if (telemetry.pupilValid && telemetry.pupilMm) {
+        ctx.beginPath();
+        ctx.arc(m.x * c.width, m.y * c.height, Math.max(1.5, m.r * c.width * (telemetry.pupilMm / 11.7)), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    });
+  }, [telemetry]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -65,15 +90,22 @@ export const CameraTrackerPanel: React.FC<Props> = ({ telemetry, isCameraActive,
     ctx.beginPath();
     ctx.arc(irisX, irisY, 30, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#0B0C0E';
-    ctx.beginPath();
-    ctx.arc(irisX, irisY, 11, 0, Math.PI * 2);
-    ctx.fill();
+    if (telemetry.pupilValid && telemetry.pupilMm) {
+      ctx.fillStyle = '#0B0C0E';
+      ctx.beginPath();
+      ctx.arc(irisX, irisY, Math.max(4, 30 * (telemetry.pupilMm / 11.7)), 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.globalAlpha = 1;
   }, [telemetry, ok]);
 
   const fmt = (v: number, suffix = '') => (ok ? `${v}${suffix}` : '\u2014');
-  const message = ok ? STATUS_TEXT.OK : telemetry.status === 'OK' ? NO_GAZE_TEXT : STATUS_TEXT[telemetry.status];
+  const message = ok
+    ? STATUS_TEXT.OK
+    : telemetry.status === 'OK'
+    ? NO_GAZE_TEXT
+    : `${STATUS_TEXT[telemetry.status]}${telemetry.status === 'ERROR' && telemetry.errorMessage ? ` (${telemetry.errorMessage})` : ''}`;
+  const aspect = telemetry.videoW && telemetry.videoH ? `${telemetry.videoW} / ${telemetry.videoH}` : '4 / 3';
 
   return (
     <div className="w-full rounded-2xl p-6 shadow-sm flex flex-col gap-5 bg-white border border-stone-900/10">
@@ -83,8 +115,8 @@ export const CameraTrackerPanel: React.FC<Props> = ({ telemetry, isCameraActive,
             <Eye className="w-4 h-4 stroke-[1.5]" />
           </div>
           <div>
-            <h3 className="font-serif text-lg italic text-stone-900">מעקב מבט</h3>
-            <p className="text-xs text-stone-500">המעקב מודד תנועת מבט ומצמוץ בלבד. אין מדידת אישון באפליקציה זו.</p>
+            <h3 className="font-serif text-lg italic text-stone-900">מעקב מבט ואישון</h3>
+            <p className="text-xs text-stone-500">קריאת האישון היא הערכה ניסיונית מהקשתית, ומוצגת רק כשהניגודיות מספיקה.</p>
           </div>
         </div>
         <button
@@ -107,10 +139,11 @@ export const CameraTrackerPanel: React.FC<Props> = ({ telemetry, isCameraActive,
         <span>{message}</span>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
-        <div className="md:col-span-4 flex flex-col items-center gap-3 rounded-xl p-4 border bg-[#F7F6F2] border-stone-900/10">
-          <div className="relative w-full max-w-[220px] aspect-[4/3] rounded-lg overflow-hidden border border-stone-900/20 bg-[#1A1A18]">
-            <video ref={videoRef} autoPlay muted playsInline className="w-full h-full object-cover" style={{ transform: 'scaleX(-1)' }} />
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+        <div className="md:col-span-5 flex flex-col items-center gap-3 rounded-xl p-4 border bg-[#F7F6F2] border-stone-900/10">
+          <div className="relative w-full rounded-lg overflow-hidden border border-stone-900/20 bg-[#1A1A18]" style={{ aspectRatio: aspect }}>
+            <video ref={videoRef} autoPlay muted playsInline className="absolute inset-0 w-full h-full object-fill" style={{ transform: 'scaleX(-1)' }} />
+            <canvas ref={overlayRef} className="absolute inset-0 w-full h-full" style={{ transform: 'scaleX(-1)' }} />
             {!isCameraActive && (
               <div className="absolute inset-0 flex items-center justify-center text-[10px] text-stone-400">המצלמה כבויה</div>
             )}
@@ -120,12 +153,21 @@ export const CameraTrackerPanel: React.FC<Props> = ({ telemetry, isCameraActive,
           </div>
           {isCameraActive && (
             <p className="text-[10px] text-stone-500 font-mono" dir="ltr">
-              frames {telemetry.debugFrames ?? 0} · EAR {telemetry.debugEar ?? 0} · age {telemetry.debugAgeMs ?? -1}ms · light {Math.round((telemetry.brightness ?? 0) * 100)}%
+              frames {telemetry.debugFrames ?? 0} · EAR {telemetry.debugEar ?? 0} · age {telemetry.debugAgeMs ?? -1}ms · light {Math.round((telemetry.brightness ?? 0) * 100)}% · contrast {telemetry.pupilContrast ?? 0}
             </p>
           )}
         </div>
 
-        <div className="md:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="md:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-3">
+          <div className="bg-[#FBFBF9] p-3.5 rounded-xl border border-stone-900/10">
+            <span className="text-[9px] uppercase tracking-[0.15em] text-stone-500">אישון (הערכה)</span>
+            <div className="my-1 font-serif italic text-2xl font-light text-stone-950">{telemetry.pupilValid ? `${telemetry.pupilMm} mm` : '\u2014'}</div>
+            <span className="text-[9px] text-stone-400">{telemetry.pupilValid ? 'קריאה תקפה' : ok ? 'ניגודיות נמוכה, אין קריאה' : ''}</span>
+          </div>
+          <div className="bg-[#FBFBF9] p-3.5 rounded-xl border border-stone-900/10">
+            <span className="text-[9px] uppercase tracking-[0.15em] text-stone-500">שינוי מקו הבסיס</span>
+            <div className="my-1 font-serif italic text-2xl font-light text-stone-950">{telemetry.pupilRel === null || telemetry.pupilRel === undefined ? '\u2014' : `${telemetry.pupilRel > 0 ? '+' : ''}${telemetry.pupilRel}%`}</div>
+          </div>
           <div className="bg-[#FBFBF9] p-3.5 rounded-xl border border-stone-900/10">
             <span className="text-[9px] uppercase tracking-[0.15em] text-stone-500">יציבות מבט</span>
             <div className="my-1 font-serif italic text-2xl font-light text-stone-950">{ok ? `${(telemetry.fixationStability * 100).toFixed(0)}%` : '\u2014'}</div>
@@ -146,7 +188,7 @@ export const CameraTrackerPanel: React.FC<Props> = ({ telemetry, isCameraActive,
       </div>
 
       {!isCameraActive && (
-        <p className="text-[11px] text-stone-500">בלי מצלמה אפשר לשחק במקלדת או במגע. אין ערכי מדידה מומצאים.</p>
+        <p className="text-[11px] text-stone-500">בלי מצלמה אין קריאה. אין ערכי מדידה מומצאים.</p>
       )}
     </div>
   );

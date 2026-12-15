@@ -3,6 +3,7 @@ import { PupilTelemetry, ActiveTab, GameMode } from './types';
 import { PupillometryEngine } from './utils/pupilTracker';
 import { Header } from './components/Header';
 import { CameraTrackerPanel } from './components/CameraTrackerPanel';
+import { CalmOrbGame } from './components/games/CalmOrbGame';
 import { NeonRunnerGame } from './components/games/NeonRunnerGame';
 import { ZenGardenGame } from './components/games/ZenGardenGame';
 import { HarmonicSphereGame } from './components/games/HarmonicSphereGame';
@@ -10,7 +11,7 @@ import { ResearchKnowledgeHub } from './components/ResearchKnowledgeHub';
 import { AppStoreDistributionModal } from './components/AppStoreDistributionModal';
 import { InstallPromptBanner } from './components/InstallPromptBanner';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { Zap, Sparkles, Brain, Compass } from 'lucide-react';
+import { Zap, Sparkles, Brain, Compass, Eye } from 'lucide-react';
 
 const EMPTY_TELEMETRY: PupilTelemetry = {
   timestamp: 0,
@@ -35,7 +36,7 @@ const EMPTY_TELEMETRY: PupilTelemetry = {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('training');
-  const [gameMode, setGameMode] = useState<GameMode>('runner');
+  const [gameMode, setGameMode] = useState<GameMode>('orb');
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [isStoreModalOpen, setIsStoreModalOpen] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
@@ -96,14 +97,9 @@ export default function App() {
 
   const labOnlyNotice = (
     <div className="w-full bg-white rounded-2xl border border-stone-900/10 p-8 text-center flex flex-col items-center gap-4">
-      <h3 className="font-serif text-lg italic text-stone-900">מדידת אישון זמינה בדף הניסוי בלבד</h3>
-      <p className="text-sm text-stone-600 max-w-md">
-        אפליקציה זו עוקבת אחר תנועת מבט ומצמוץ. מדידת האישון נמצאת בשלב ניסוי ולכן לא משולבת בה.
-      </p>
-      <div className="flex items-center gap-3">
-        <a href="/" className="px-4 py-2 rounded-full bg-stone-900 text-[#FBFBF9] text-xs uppercase tracking-wider">לדף הניסוי</a>
-        <button onClick={() => setActiveTab('training')} className="px-4 py-2 rounded-full border border-stone-900/20 text-xs uppercase tracking-wider text-stone-800">חזרה למשחקים</button>
-      </div>
+      <h3 className="font-serif text-lg italic text-stone-900">הדוח והפרוטוקול עדיין לא זמינים</h3>
+      <p className="text-sm text-stone-600 max-w-md">אזור זה יחזור אחרי שמדידת האישון תאומת על מכשירים ועיניים שונות.</p>
+      <button onClick={() => setActiveTab('training')} className="px-4 py-2 rounded-full border border-stone-900/20 text-xs uppercase tracking-wider text-stone-800">חזרה למשחקים</button>
     </div>
   );
 
@@ -134,15 +130,17 @@ export default function App() {
                   <Compass className="w-4 h-4 text-stone-700 stroke-[1.5]" />
                   <span>בחר משחק</span>
                 </h3>
-                <p className="text-xs text-stone-500 mt-0.5">משחקים שמגיבים לתנועת המבט שלך כשהמצלמה פעילה.</p>
+                <p className="text-xs text-stone-500 mt-0.5">Calm Orb מגיב למבט ולאישון. שאר המשחקים מגיבים למבט בלבד.</p>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
+                {modeBtn('orb', 'Calm Orb', <Eye className="w-3.5 h-3.5 stroke-[1.5]" />)}
                 {modeBtn('runner', 'Focus Runner 3D', <Zap className="w-3.5 h-3.5 stroke-[1.5]" />)}
                 {modeBtn('garden', 'Zen Garden 3D', <Sparkles className="w-3.5 h-3.5 stroke-[1.5]" />)}
                 {modeBtn('harmonic', 'Harmonic Sphere 3D', <Brain className="w-3.5 h-3.5 stroke-[1.5]" />)}
               </div>
             </div>
 
+            {gameMode === 'orb' && <CalmOrbGame telemetry={gameTelemetry} onStartBaseline={() => engineRef.current?.beginBaseline()} />}
             {gameMode === 'runner' && <NeonRunnerGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('training')} />}
             {gameMode === 'garden' && <ZenGardenGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('training')} />}
             {gameMode === 'harmonic' && <HarmonicSphereGame telemetry={gameTelemetry} onGoToReport={() => setActiveTab('training')} />}

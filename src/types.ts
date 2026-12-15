@@ -1,5 +1,11 @@
 export type TrackingStatus = 'NO_CAMERA' | 'DENIED' | 'LOADING' | 'NO_FACE' | 'TOO_FAR' | 'TOO_DARK' | 'NO_FRAMES' | 'ERROR' | 'OK';
 
+export interface IrisMark {
+  x: number;
+  y: number;
+  r: number;
+}
+
 export interface PupilTelemetry {
   timestamp: number;
   status: TrackingStatus;
@@ -24,6 +30,16 @@ export interface PupilTelemetry {
   debugEar?: number;
   debugFrames?: number;
   debugAgeMs?: number;
+  pupilValid?: boolean;
+  pupilMm?: number;
+  pupilContrast?: number;
+  pupilRel?: number | null;
+  baselineMm?: number;
+  baselineProgress?: number;
+  iris?: IrisMark[];
+  videoW?: number;
+  videoH?: number;
+  errorMessage?: string;
 }
 
 export interface CalibrationProfile {
@@ -60,4 +76,4 @@ export interface ThreeWaySession {
 }
 
 export type ActiveTab = 'training' | 'protocol' | 'report' | 'research' | 'calibration';
-export type GameMode = 'runner' | 'garden' | 'harmonic';
+export type GameMode = 'orb' | 'runner' | 'garden' | 'harmonic';
